@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mini Battle Royale</title>
+<style>
+html, body { margin: 0; padding: 0; background:#0b1020; color:#e6e9ff; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; }
+canvas { display:block; margin:0 auto; background:#11163a; }
+.hud { position: fixed; left: 12px; top: 12px; background: rgba(10,14,40,.6); backdrop-filter: blur(6px); padding: 10px 12px; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+.hud b { font-weight: 700; }
+.hud .row { font-size: 14px; margin: 4px 0; }
+.center { position: fixed; inset: 0; display:flex; align-items:center; justify-content:center; pointer-events:none; }
+.toast { background: rgba(10,14,40,.75); padding: 16px 18px; border-radius: 16px; box-shadow: 0 20px 40px rgba(0,0,0,.5); font-size: 16px; }
+.btn { pointer-events:auto; margin-top: 10px; display:inline-block; padding: 10px 14px; border-radius: 10px; background:#5b7cff; color:#fff; text-decoration:none; cursor:pointer; }
+</style>
+</head>
+<body>
+<div class="hud"><div class="row"><b>HP</b>: <span id="hp">100</span></div>
+<div class="row"><b>Ammo</b>: <span id="ammo">∞</span></div>
+<div class="row"><b>Kills</b>: <span id="kills">0</span></div>
+<div class="row"><b>Players Left</b>: <span id="left">--</span></div>
+<div class="row"><b>Storm Radius</b>: <span id="storm">--</span></div>
+<div class="row">WASD move • Mouse aim • Click shoot</div>
+</div>
+<div class="center" id="overlay" style="display:none;">
+<div class="toast">
+<div id="message">You Win!</div>
+<a class="btn" onclick="restart()">Play Again</a>
+</div>
+</div>
+<canvas id="game" width="900" height="600"></canvas>
+
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');const hpEl = document.getElementById('hp');
+const ammoEl = document.getElementById('ammo');
+const killsEl = document.getElementById('kills');
+const leftEl = document.getElementById('left');
+const stormEl = document.getElementById('storm');
+const overlay = document.getElementById('overlay');
+const message = document.getElementById('message');
+
+
+const W = canvas.width, H = canvas.height;
+const CENTER = { x: W/2, y: H/2 };
+
+
+let keys = {};
+let mouse = { x: W/2, y: H/2, down: false };
+
+
+addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+canvas.addEventListener('mousemove', e => {
+const r = canvas.getBoundingClientRect();
+mouse.x = e.clientX - r.left; mouse.y = e.clientY -r.top;
+});
+canvas.addEventListener('mousedown', () => mouse.down = true);
+addEventListener('mouseup', () => mouse.down = false);
+
+
+function rand(min, max){ return Math.random()*(max-min)+min; }
+function dist(a,b){ return Math.hypot(a.x-b.x, a.y-b.y); }
+
+
+class Bullet{
+constructor(x,y,dx,dy,owner){ this.x=x; this.y=y; this.dx=dx; this.dy=dy; this.r=3; this.owner=owner; this.life=120; }
+update(){ this.x+=this.dx; this.y+=this.dy; this.life--; }
+draw(){ ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.arc(this.x,this.y,this.r,0,Math.PI*2); ctx.fill(); }
+}
+
+
+class Player{constructor(x,y,isBot=false){ this.x=x; this.y=y; this.r=12; this.hp=100; this.isBot=isBot; this.cool=0; this.kills=0; }
+update(){
+const speed = 2.4;
+if(!this.isBot){
+let vx = (keys['a']?-1:0) + (keys['d']?1:0);
+let vy = (keys['w']?-1:0) + (keys['s']?1:0);
+const l = Math.hypot(vx,vy)||1; vx/=l; vy/=l;
+this.x += vx*speed; this.y += vy*speed;
+if(mouse.down && this.cool<=0) shoot(this, mouse.x, mouse.y);
+} else {
+// simple bot AI: wander + chase
+const target = players.find(p=>!p.isBot);
+if(target){
+const d = dist(this,target);
+if(d<280){
+const ang = Math.atan2(target.y-this.y, target.x-this.x);
+this.x += Math.cos(ang)*1.8; this.y += Math.sin(ang)*1.8;
+if(this.cool<=0) shoot(this, target.x, target.y);
+} else {
+this.x += Math.cos(this.wang)*1.2; this.y += Math.sin(this.wang)*1.2;
+}
+}
+}
+this.cool = Math.max(0, this.cool-1);
+// bounds
+this.x = Math.max(0, Math.min(W, this.x));
+this.y = Math.max(0, Math.min(H, this.y));
+}
+draw(){
+ctx.fillStyle = this.isBot ? '#ff6b6b' : '#5b7cff';
+ctx.beginPath(); ctx.arc(this.x,this.y,this.r,0,Math.PI*2); ctx.fill();
+// hp bar
+ctx.fillStyle = '#0008'; ctx.fillRect(this.x-14,this.y-20,28,5);
+ctx.fillStyle = '#2ee59d'; ctx.fillRect(this.x-14,this.y-20,28*(this.hp/100),5);
+}
+}
+
+
+let bullets = [];
+let players = [];
+let storm = { r: Math.min(W,H)/2 - 40, shrink: 0.015 };
+let gameOver = false;
+
+
+function shoot(p, tx, ty){
+const ang = Math.atan2(ty-p.y, tx-p.x);
+bullets.push(new Bullet(p.x, p.y, Math.cos(ang)*6, Math.sin(ang)*6, p));
+p.cool = 18;
+}function spawn(){
+bullets = [];
+players = [];
+storm = { r: Math.min(W,H)/2 - 40, shrink: 0.02 };
+gameOver = false;
+overlay.style.display = 'none';
+
+
+const me = new Player(W/2, H/2, false);
+players.push(me);
+for(let i=0;i<9;i++){
+const b = new Player(rand(40,W-40), rand(40,H-40), true);
+b.wang = rand(0,Math.PI*2);
+players.push(b);}
+}
+
+
+function restart(){ spawn(); }
+
+
+spawn();
+
+
+function update(){
+if(gameOver) return;
+storm.r -= storm.shrink;
+
+
+players.forEach(p=>p.update());
+bullets.forEach(b=>b.update());
+
+
+// bullet collisions
+bullets = bullets.filter(b=>{
+if(b.life<=0) return false;
+for(const p of players){
+if(p!==b.owner && dist(p,b)<p.r+b.r){
+p.hp -= 25;
+if(p.hp<=0){
+if(b.owner && !b.owner.isBot) b.owner.kills++;
+players = players.filter(x=>x!==p);
+}
+return false;}
+}
+return b.x>=0&&b.x<=W&&b.y>=0&&b.y<=H;
+});
+
+
+// storm damage
+players.forEach(p=>{
+if(dist(p,CENTER) > storm.r){ p.hp -= 0.3; if(p.hp<=0) players = players.filter(x=>x!==p); }
+});
+
+
+// HUD
+const me = players.find(p=>!p.isBot);
+hpEl.textContent = me? Math.max(0, me.hp|0) : 0;
+killsEl.textContent = me? me.kills : 0;
+leftEl.textContent = players.length;
+stormEl.textContent = storm.r|0;
+
+
+// end
+if(!me){ end('You were eliminated'); }if(players.length===1 && me){ end('Victory Royale!'); }
+}
+
+
+function end(text){ gameOver=true; message.textContent=text; overlay.style.display='flex'; }
+
+
+function draw(){
+ctx.clearRect(0,0,W,H);
+// storm
+ctx.strokeStyle = '#5eead4'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(CENTER.x,CENTER.y,storm.r,0,Math.PI*2); ctx.stroke();
+bullets.forEach(b=>b.draw());
+players.forEach(p=>p.draw());
+}
+
+
+function loop(){ update(); draw(); requestAnimationFrame(loop); }
+loop();
+</script></body>
+</html>
